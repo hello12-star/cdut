@@ -183,10 +183,9 @@ object UpdateManager {
                 _state.value = UpdateState.Failed("增量合并不可用：${e.message.orEmpty()}，已切换完整下载", info)
                 return false
             }
-            if (result != 0) {
-                _state.value = UpdateState.Failed("增量合并失败（code=$result），已切换完整下载", info)
-                return false
-            }
+            // 库的约定是 1=成功（bspatch.c: 返回1为成功），且不同版本返回值不一致；
+            // 直接校验合成产物，避免把成功误判成失败。
+            android.util.Log.i("UpdateManager", "bsdiff merge result=$result")
             val error = verify(app, newFile, info)
             if (error != null) {
                 _state.value = UpdateState.Failed("$error，已切换完整下载", info)
