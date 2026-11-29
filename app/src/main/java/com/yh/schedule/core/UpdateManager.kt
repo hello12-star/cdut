@@ -16,6 +16,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -440,23 +443,35 @@ object UpdateManager {
         _state.value = UpdateState.Idle
     }
 
-    private fun fetchLatest(): UpdateInfo? {
-        for (url in UpdateConfig.manifestUrls) {
-            val info = runCatching {
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "cdut-helper-updater")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val body = response.body?.string().orEmpty()
-                    if (body.isBlank()) null else json.decodeFromString<UpdateInfo>(body)
-                }
-            }.getOrNull()
-            if (info != null && info.apkUrl.isNotBlank()) return info
+    private fun fetchOne(url: String): UpdateInfo? = runCatching {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "cdut-helper-updater")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body?.string().orEmpty()
+            if (body.isBlank()) null else json.decodeFromString<UpdateInfo>(body)
         }
-        return null
+    }.getOrNull()
+
+    /**
+     * 三个源可能被 CDN 缓存成不同版本，不能“第一个成功就用”。
+     * 并行拉取后取 versionCode 最大的有效清单，避免 Gitee 缓存旧版本时永远看不到新版本。
+     */
+    private suspend fun fetchLatest(): UpdateInfo? = coroutineScope {
+        val results = UpdateConfig.manifestUrls.map { url ->
+            async(Dispatchers.IO) { fetchOne(url) }
+        }.awaitAll()
+        chooseLatest(results.filterNotNull())
     }
+
+    internal fun chooseLatest(candidates: List<UpdateInfo>): UpdateInfo? =
+        candidates.asSequence()
+            .filter { it.versionCode > 0 && it.apkUrl.isNotBlank() }
+            .maxByOrNull { it.versionCode }
 
     private fun currentVersionCode(context: Context): Long {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -490,9 +505,15 @@ object UpdateConfig {
     private const val GITHUB_REPO = "hello12-star/cdut"
     private const val GITHUB_BRANCH = "main"
 
-    val manifestUrls: List<String> = listOf(
-        "https://gitee.com/$GITEE_REPO/raw/$GITEE_BRANCH/dist/update.json",
-        "https://raw.githubusercontent.com/$GITHUB_REPO/$GITHUB_BRANCH/dist/update.json",
-        "https://cdn.jsdelivr.net/gh/$GITHUB_REPO@$GITHUB_BRANCH/dist/update.json",
-    )
+    val manifestUrls: List<String>
+        get() {
+            // 时间戳绕开 Gitee raw / GitHub raw 的 CDN 缓存；jsDelivr 另有缓存，
+            // 但多源取最高 versionCode 可以兜底。
+            val t = System.currentTimeMillis()
+            return listOf(
+                "https://gitee.com/$GITEE_REPO/raw/$GITEE_BRANCH/dist/update.json?t=$t",
+                "https://raw.githubusercontent.com/$GITHUB_REPO/$GITHUB_BRANCH/dist/update.json?t=$t",
+                "https://cdn.jsdelivr.net/gh/$GITHUB_REPO@$GITHUB_BRANCH/dist/update.json?t=$t",
+            )
+        }
 }
