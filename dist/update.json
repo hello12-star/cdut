@@ -1,9 +1,13 @@
 {
-    "versionCode":  16,
-    "versionName":  "0.2.5",
-    "apkUrl":  "https://gitee.com/hellogitee-star/cdut/releases/download/v0.2.5/cdut-helper-0.2.5-debug.apk",
-    "sha256":  "72887bb879485d459cd169db881a3e1b5215b855e2d0c6934a6859cf55083bcc",
+    "versionCode":  17,
+    "versionName":  "0.2.6",
+    "apkUrl":  "https://gitee.com/hellogitee-star/cdut/releases/download/v0.2.6/cdut-helper-0.2.6-debug.apk",
+    "sha256":  "e1db52f2e11f3cec82762b205f498ce1ee1e6ce749a6988c66cf18acace283c8",
     "size":  21107297,
-    "changelog":  "0.2.5：考试卡片移除「导航」按钮，考场地址直接显示在考试时间下方；修正文档中对演示考试数据的误述。",
-    "publishedAt":  "2026-11-19"
+    "patchUrl":  "https://gitee.com/hellogitee-star/cdut/releases/download/v0.2.6/0.2.5_to_0.2.6.patch",
+    "patchSha256":  "4d16a06ef10628e3d43db2cc7fcaba6d9c49adc14e3069c6360c408bbedd0b3c",
+    "patchSize":  669603,
+    "patchBaseVersionCode":  16,
+    "changelog":  "0.2.6：更新检查加时间戳并多源取最高版本，修复 CDN 缓存导致看不到新版本；考试登录过期页新增「重新登录」；发布 0.2.5→0.2.6 增量包。",
+    "publishedAt":  "2026-11-29"
 }

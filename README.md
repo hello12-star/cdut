@@ -2,11 +2,11 @@
 
 成都理工大学校园课表与日程助手（Android · Kotlin · Jetpack Compose）。
 
-**当前版本：0.2.5（debug）** ｜ 最低系统：Android 8.0（API 26） ｜ 包名：`com.yh.schedule`
+**当前版本：0.2.6（debug）** ｜ 最低系统：Android 8.0（API 26） ｜ 包名：`com.yh.schedule`
 
-**下载安装包：[掌上成理 0.2.5-debug.apk](https://gitee.com/hellogitee-star/cdut/releases/download/v0.2.5/cdut-helper-0.2.5-debug.apk)**
+**下载安装包：[掌上成理 0.2.6-debug.apk](https://gitee.com/hellogitee-star/cdut/releases/download/v0.2.6/cdut-helper-0.2.6-debug.apk)**
 
-> 0.2.5：考试卡片移除「导航」按钮，考场地址直接显示在时间下方；修正文档中对演示考试数据的误述。其余同 0.2.4（22:00 上课/考试日历提醒、考试登录恢复与倒计时、小组件刷新和明日课程）。
+> 0.2.6：更新检查加时间戳并多源取最高版本，修复 CDN 缓存导致看不到新版本；考试登录过期页新增「重新登录」；发布 0.2.5→0.2.6 增量包。其余同 0.2.5（提醒、考试倒计时/考场地址、小组件刷新）。
 
 > 个人自用工具，不上架应用商店。密码经 Android Keystore 加密后保存，
 > 教务登录全部在官方 WebView 页面完成。
@@ -29,14 +29,14 @@
 
 ## 下载与安装
 
-1. 从 Gitee Release 下载 [掌上成理 0.2.5](https://gitee.com/hellogitee-star/cdut/releases/tag/v0.2.5)
-   （`cdut-helper-0.2.5-debug.apk`，约 20 MB，可覆盖旧版升级）。
+1. 从 Gitee Release 下载 [掌上成理 0.2.6](https://gitee.com/hellogitee-star/cdut/releases/tag/v0.2.6)
+   （`cdut-helper-0.2.6-debug.apk`，约 20 MB，可覆盖旧版升级）。
 2. 手机允许「安装未知来源应用」后安装。
 3. 打开 App → 统一身份认证登录（学号 + 密码）。
    校外或使用流量时会自动走 WebVPN，无需安装任何 VPN 客户端。
 
-> 如果之前装的是**正式签名 0.2.1**，请下载 `cdut-helper-0.2.5.apk`（正式签名，约 3 MB）覆盖安装，数据保留；它不能接收应用内更新。
-> 如果之前装的是 **debug 版 0.2.2 / 0.2.3 / 0.2.4**，请下载 `cdut-helper-0.2.5-debug.apk`（约 21 MB）。
+> 如果之前装的是**正式签名 0.2.1 / 0.2.5**，请下载 `cdut-helper-0.2.6.apk`（正式签名，约 3 MB）覆盖安装，数据保留；它不能接收应用内更新。
+> 如果之前装的是 **debug 版 0.2.2 / 0.2.3 / 0.2.4 / 0.2.5**，请下载 `cdut-helper-0.2.6-debug.apk`（约 21 MB）。
 > 两个签名的包不能互相覆盖；装错时系统会提示「应用未安装」，换另一个即可，不会损坏旧数据。
 
 > 0.2.2 起每个版本使用独立 Release 页面（`v0.2.2`、`v0.2.3`…）；
@@ -199,7 +199,7 @@ APK 统一走 Gitee Release 资产，仓库不再保存 APK。
 - 「成绩统计」是本地汇总页；真实成绩明细在查询中心的「成绩查询」原生页。
 - 校外依赖浏览器版 WebVPN（`vpn.cdut.edu.cn`），无需安装 VPN 客户端。
 - debug 签名，仅个人分发；换账号 / 真机复验仍待补测。
-- 正式签名 0.2.5 包（`cdut-helper-0.2.5.apk`）只能覆盖正式签名旧版（如 0.2.1），不能接收应用内更新；debug 更新流与正式签名不通用。
+- 正式签名 0.2.6 包（`cdut-helper-0.2.6.apk`）只能覆盖正式签名旧版（如 0.2.1 / 0.2.5），不能接收应用内更新；debug 更新流与正式签名不通用。
 - 日历提醒依赖系统日历的通知权限；首次同步需要授予读取/写入日历权限。若手机没有可写日历，应用会自动创建一个本地「掌上成理」日历。
 
 ## 结构
