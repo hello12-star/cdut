@@ -133,7 +133,7 @@ fun ExamScreen(
             LaunchedEffect(Unit) {
                 loginRequired = false
                 checking = false
-                error = "登录已过期，请点右上角外链登录后重试"
+                error = "登录已过期，请点下方「重新登录」"
             }
         } else {
             AutoLoginRefresher(account = saved.first, password = saved.second) { ok ->
@@ -144,7 +144,7 @@ fun ExamScreen(
                     tick++
                 } else {
                     checking = false
-                    error = "自动恢复登录失败，请点右上角外链重新登录"
+                    error = "自动恢复登录失败，请点下方「重新登录」"
                 }
             }
         }
@@ -206,11 +206,14 @@ fun ExamScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = {
-                        error = null
-                        checking = true
-                        tick++
-                    }) { Text("重试") }
+                    Row {
+                        TextButton(onClick = {
+                            error = null
+                            checking = true
+                            tick++
+                        }) { Text("重试") }
+                        TextButton(onClick = onOpenWeb) { Text("重新登录") }
+                    }
                 }
             }
 
