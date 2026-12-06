@@ -1,0 +1,37 @@
+server:
+  port: 8080
+  address: 0.0.0.0
+  tomcat:
+    max-swallow-size: 2MB
+
+spring:
+  application:
+    name: cdut-server
+  datasource:
+    url: ${CDUT_DB_URL:jdbc:sqlite:./data/cdut.db?journal_mode=WAL&busy_timeout=5000&foreign_keys=on}
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      # SQLite 单写者：连接池固定 1，天然串行化写事务
+      maximum-pool-size: 1
+      minimum-idle: 1
+      connection-timeout: 10000
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: false
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:dev-only-secret-change-me-32-chars!!}
+    access-ttl-seconds: ${JWT_ACCESS_TTL:900}
+    refresh-ttl-days: ${JWT_REFRESH_TTL_DAYS:30}
+  register:
+    invite-code: ${CDUT_REGISTER_INVITE_CODE:}
+
+logging:
+  level:
+    root: INFO
+    com.yh.cdut.server: INFO
