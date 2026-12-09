@@ -258,7 +258,7 @@ private fun CourseDetailContent(
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun GradeScraper(
+internal fun GradeScraper(
     tick: Int,
     onMap: (Map<String, CourseMeta>) -> Unit,
 ) {

@@ -170,6 +170,9 @@ fun FocusScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var eduTick by remember { mutableIntStateOf(0) }
     var refreshTick by remember { mutableIntStateOf(0) }
+    // 课程属性（学分/性质/编号）随课表抓取自动补抓的触发计数：
+    // 数据与课程详情绑定，不能等用户点开详情页才开始抓——那样首次总"看不见"
+    var metaTick by remember { mutableIntStateOf(0) }
     var lastRefresh by remember { mutableStateOf(nowHhMm()) }
     val autoRefreshFailed by repo.autoRefreshFailed.collectAsState()
 
@@ -254,11 +257,16 @@ fun FocusScreen(
                                 repo.markScrapeSucceeded(unchanged = false)
                                 refreshTick++
                                 repo.cloud.silentPushAfterScrape()
+                                // 课表变了（新学期/调课）→ 课程属性跟着重抓一遍
+                                metaTick++
                             }
                             TimetableUpdate.UNCHANGED -> {
                                 // 课表没变：不写缓存、不刷 UI、不推云，只把下次自动抓取间隔拉长
                                 authError = null
                                 repo.markScrapeSucceeded(unchanged = true)
+                                // 老用户升级后映射可能还是空的：借这次成功会话补抓，
+                                // 让详情页的学分/性质/编号不必等点开才出现
+                                if (repo.courseMeta().isEmpty()) metaTick++
                             }
                             TimetableUpdate.REJECTED_PARTIAL -> {
                                 // 会话是好的，但结果残缺：保留旧课表，按失败短节流稍后重试
@@ -273,6 +281,21 @@ fun FocusScreen(
                 scope.launch { repo.markScrapeFailed() }
                 checking = false
                 authError = msg
+            },
+        )
+    }
+
+    // 课程属性自动补抓：复用详情页那套隐藏 WebView（选课结果页），
+    // 静默进行——失败不打扰，详情页点开时仍有 60 秒节流的兜底抓取。
+    // 同样要避开登录页 / 静默重登，防止多 WebView 抢教务会话。
+    if (metaTick > 0 && !paused && !autoLoginBusy) {
+        GradeScraper(
+            tick = metaTick,
+            onMap = { fetched ->
+                metaTick = 0
+                if (fetched.isNotEmpty()) {
+                    scope.launch { repo.cacheCourseMeta(fetched) }
+                }
             },
         )
     }
