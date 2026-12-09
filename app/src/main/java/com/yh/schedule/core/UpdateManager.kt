@@ -50,6 +50,9 @@ object UpdateManager {
     private val client = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
+        // DNS 挂起/连接假死时 connectTimeout 兜不住（2026-12-09 模拟器实测：
+        // 三源并行检查会永远卡在「正在检查更新」），整调用超时封顶 15 秒
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
     private val downloadClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -120,7 +123,21 @@ object UpdateManager {
         }
     }
 
-    fun download(context: Context, info: UpdateInfo) {
+    /**
+     * 增量补丁是否适用于当前安装版本：
+     * 基线 versionCode 必须与本机完全一致（补丁是按发布包的精确二进制生成的）。
+     */
+    fun canUsePatch(context: Context, info: UpdateInfo): Boolean =
+        info.patchUrl.isNotBlank() &&
+            info.patchBaseVersionCode == currentVersionCode(context) &&
+            info.patchSize > 0 &&
+            (info.size <= 0 || info.patchSize < info.size)
+
+    /**
+     * @param tryPatch true=优先走增量（失败自动回退完整包）；false=强制完整安装包。
+     * 选项页把「完整安装」和「增量安装」拆成两个独立入口，各走各的路径。
+     */
+    fun download(context: Context, info: UpdateInfo, tryPatch: Boolean = true) {
         downloadJob?.cancel()
         downloadJob = scope.launch {
             val app = context.applicationContext
@@ -129,12 +146,7 @@ object UpdateManager {
                 _state.value = UpdateState.Failed("无法访问下载目录", info)
                 return@launch
             }
-            // 只有补丁基线正好是当前安装版本时才尝试增量；失败会自动回退全量
-            val canPatch = info.patchUrl.isNotBlank() &&
-                info.patchBaseVersionCode == currentVersionCode(app) &&
-                info.patchSize > 0 &&
-                (info.size <= 0 || info.patchSize < info.size)
-            if (canPatch && downloadPatch(app, dir, info)) return@launch
+            if (tryPatch && canUsePatch(app, info) && downloadPatch(app, dir, info)) return@launch
             downloadFull(app, dir, info)
         }
     }

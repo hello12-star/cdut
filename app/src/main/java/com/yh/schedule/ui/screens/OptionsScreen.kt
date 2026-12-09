@@ -347,7 +347,13 @@ fun OptionsScreen(
                         OptionDivider()
                         UpdateAvailableBlock(
                             info = s.info,
-                            onDownload = { UpdateManager.download(context, s.info) },
+                            patchApplicable = UpdateManager.canUsePatch(context, s.info),
+                            onDownloadFull = {
+                                UpdateManager.download(context, s.info, tryPatch = false)
+                            },
+                            onDownloadPatch = {
+                                UpdateManager.download(context, s.info, tryPatch = true)
+                            },
                             onDismiss = { UpdateManager.dismiss() },
                         )
                     }
@@ -958,7 +964,9 @@ private fun updateSubtitle(state: UpdateManager.UpdateState, versionName: String
 @Composable
 private fun UpdateAvailableBlock(
     info: UpdateManager.UpdateInfo,
-    onDownload: () -> Unit,
+    patchApplicable: Boolean,
+    onDownloadFull: () -> Unit,
+    onDownloadPatch: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -969,28 +977,57 @@ private fun UpdateAvailableBlock(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (info.size > 0) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "安装包 ${UpdateManager.formatSize(info.size)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Spacer(Modifier.height(8.dp))
+        // ---- 完整安装：独立入口，永远下载完整 APK ----
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("完整安装", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "完整安装包 ${UpdateManager.formatSize(info.size)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onDownloadFull) { Text("下载并安装") }
         }
+        // ---- 增量安装：独立入口，只下载补丁并本机合成；基线不符时明确标不适用 ----
         if (info.patchUrl.isNotBlank() && info.patchSize > 0) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                "增量包 ${UpdateManager.formatSize(info.patchSize)}（满足条件时优先使用）",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("增量安装", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (patchApplicable) {
+                            "增量包 ${UpdateManager.formatSize(info.patchSize)}，只下差异本机合成"
+                        } else {
+                            "补丁基线与当前安装版本不一致，暂不适用"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (patchApplicable) {
+                    TextButton(onClick = onDownloadPatch) { Text("增量安装") }
+                } else {
+                    Text(
+                        "不适用",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         }
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
             TextButton(onClick = onDismiss) { Text("稍后") }
-            TextButton(onClick = onDownload) { Text("下载并安装") }
         }
     }
 }
