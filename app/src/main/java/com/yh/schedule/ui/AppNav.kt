@@ -83,10 +83,17 @@ fun AppRoot(app: CdutApp) {
     // 离线查看：未登录但本地有缓存时，直接进主界面看上次同步的数据
     var offlineView by remember { mutableStateOf(false) }
 
+    // 学期起始日是否已从 DataStore 载入。载入完成前不渲染主界面：
+    // 课表页的初始周次是 remember 一次性取值，抢在校准前渲染会把周次
+    // 锁死在旧值/默认值上（2026-12-09 实测：错误校准自愈后仍停在第 1 周）。
+    // 这只是本地 DataStore 读取（毫秒级），不影响首屏速度。
+    var calendarReady by remember { mutableStateOf(false) }
+
     // 用已持久化的学期第一周周一覆盖硬编码默认值（首次启动没有记录就用默认）
     // 同时读一次凭据：老版本存的是明文密码，读取时会静默重写为 Keystore 加密后的密文
     LaunchedEffect(Unit) {
         repo.loadTermStartMonday()
+        calendarReady = true
         repo.savedCredentials()
         hasCache = repo.hasCachedTimetable()
         // 每天首次启动自动备份一次（同一个文件覆盖，不堆积）；失败静默，不打扰使用
@@ -179,6 +186,11 @@ fun AppRoot(app: CdutApp) {
                 )
             } else if (!accessReady && loggedIn != true && !canViewCloudCache) {
                 // 正在判定直连/VPN（WiFi 下最多等 2.5 秒探测）
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
+                )
+            } else if (!calendarReady) {
+                // 学期起始日载入中（毫秒级）：抢跑渲染会把课表初始周次锁死
                 androidx.compose.material3.CircularProgressIndicator(
                     modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
                 )

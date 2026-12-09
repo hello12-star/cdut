@@ -350,6 +350,52 @@ internal fun TimetableScraper(
                 }
                 fun trailText(): String = urlTrail.joinToString(" → ")
 
+                /**
+                 * 周次双采样（2026-12-09 实测踩坑）：grab 命中时页面往往还在 loading，
+                 * 周次下拉框尚未被 JS 初始化为当前周，首读常拿到默认值 1。
+                 * 误判连续三次就把学期起始日校准到错误日期，整学期周次全乱。
+                 * 因此在 +3s / +6s 再各读一次：**后两次一致才可信**（页面已稳定），
+                 * 用它替换首读值；仍不稳定就把周次清零——本轮不参与学期校准，
+                 * 课表数据本身不受影响。
+                 */
+                fun recheckWeek(view: WebView, payload: String) {
+                    val obj = runCatching { org.json.JSONObject(payload) }.getOrNull()
+                    if (obj == null || obj.optInt("w", 0) <= 0) {
+                        onJson(payload)
+                        return
+                    }
+                    view.postDelayed({
+                        if (session.released) return@postDelayed
+                        view.evaluateJavascript(WEEK_PROBE_JS) { r1 ->
+                            if (session.released) return@evaluateJavascript
+                            val w1 = decodeJsString(r1).trim().toIntOrNull() ?: 0
+                            view.postDelayed({
+                                if (session.released) return@postDelayed
+                                view.evaluateJavascript(WEEK_PROBE_JS) { r2 ->
+                                    if (session.released) return@evaluateJavascript
+                                    val w2 = decodeJsString(r2).trim().toIntOrNull() ?: 0
+                                    if (w1 > 0 && w1 == w2) {
+                                        if (w1 != obj.optInt("w")) {
+                                            android.util.Log.i(
+                                                "GradeScrape",
+                                                "周次首读 ${obj.optInt("w")} 不可信，稳定后为 $w1",
+                                            )
+                                            obj.put("w", w1)
+                                        }
+                                    } else {
+                                        android.util.Log.i(
+                                            "GradeScrape",
+                                            "周次采样不稳定(${obj.optInt("w")}/$w1/$w2)，本轮不参与学期校准",
+                                        )
+                                        obj.put("w", 0)
+                                    }
+                                    onJson(obj.toString())
+                                }
+                            }, 3000)
+                        }
+                    }, 3000)
+                }
+
                 fun grab(view: WebView, attempt: Int = 0) {
                     if (grabbed || finished || session.released) return
                     view.evaluateJavascript(
@@ -376,16 +422,8 @@ internal fun TimetableScraper(
                                 "  }" +
                                 "}" +
                                 "if(out.length===0) return 'EMPTY_TABLE';" +
-                                // 探测「当前第几周」：三级回退，任一命中即可（见 QzTermParser 的说明）
-                                // ① 地址栏参数 zs / weekNo / zc（强智课表页标准，最可靠）
-                                // ② 页面正文里的「第N周」
-                                // ③ 页面上任意一个值为 1~2 位数字的 select（周次下拉框）
-                                "var wk=(function(){" +
-                                "  try{var m=(location.search||'').match(/[?&](?:zs|weekNo|zc)=(\\d{1,2})/);if(m)return parseInt(m[1],10);}catch(e){}" +
-                                "  try{var b2=(document.body?document.body.innerText:'').slice(0,4000);var m2=b2.match(/第\\s*(\\d{1,2})\\s*周/);if(m2)return parseInt(m2[1],10);}catch(e){}" +
-                                "  try{var ss=document.querySelectorAll('select');for(var i=0;i<ss.length;i++){var v=ss[i].value;if(v&&/^\\d{1,2}$/.test(v))return parseInt(v,10);}}catch(e){}" +
-                                "  return 0;" +
-                                "})();" +
+                                // 探测「当前第几周」：三级回退见 WEEK_PROBE_JS（QzTermParser 的说明）
+                                "var wk=" + WEEK_PROBE_JS + ";" +
                                 "return JSON.stringify({w:wk,t:out});})()"
                     ) { raw ->
                         val payload = decodeJsString(raw)
@@ -406,7 +444,7 @@ internal fun TimetableScraper(
                                 if (finished || session.released) return@evaluateJavascript
                                 grabbed = true
                                 finished = true
-                                onJson(payload)
+                                recheckWeek(view, payload)
                             }
                             else -> fail("未能读取课表数据，请重试")
                         }
@@ -711,5 +749,17 @@ internal fun TimetableScraper(
 private class ScrapeSession {
     @Volatile var released: Boolean = false
 }
+
+/**
+ * 页内「当前第几周」探测（三级回退，任一命中即可，见 QzTermParser 的说明）：
+ * ① 地址栏参数 zs / weekNo / zc（强智课表页标准，最可靠）
+ * ② 页面正文里的「第N周」
+ * ③ 页面上任意一个值为 1~2 位数字的 select（周次下拉框；页面未加载完时可能是默认值）
+ */
+private const val WEEK_PROBE_JS = "(function(){" +
+    "try{var m=(location.search||'').match(/[?&](?:zs|weekNo|zc)=(\\d{1,2})/);if(m)return parseInt(m[1],10);}catch(e){}" +
+    "try{var b=(document.body?document.body.innerText:'').slice(0,4000);var m2=b.match(/第\\s*(\\d{1,2})\\s*周/);if(m2)return parseInt(m2[1],10);}catch(e){}" +
+    "try{var ss=document.querySelectorAll('select');for(var i=0;i<ss.length;i++){var v=ss[i].value;if(v&&/^\\d{1,2}$/.test(v))return parseInt(v,10);}}catch(e){}" +
+    "return 0;})()"
 
 // decodeJsString 复用 ExamScreen.kt 里的 internal 版本（同包同模块），不要在本文件再定义一份
