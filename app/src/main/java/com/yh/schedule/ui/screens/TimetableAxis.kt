@@ -22,13 +22,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -45,6 +52,7 @@ import com.yh.schedule.core.SchoolCalendar
 import com.yh.schedule.core.TimeTableItem
 import com.yh.schedule.core.TimeTableType
 import java.time.LocalDate
+import java.time.LocalTime
 import kotlin.math.roundToInt
 
 /**
@@ -188,6 +196,26 @@ fun TimetableAxis(
 
     val divColor = MaterialTheme.colorScheme.surfaceVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    // ---- 当前时间红线（对齐参考源码 timetable/logic/Util.kt 的 drawCurrentTimeLine）----
+    // 今天落在哪一列；看别的周、或 5 天模式下今天是周末 → null，不画线
+    val todayColumn = remember(week, dayCount, today) {
+        (1..dayCount).firstOrNull { d ->
+            SchoolCalendar.termStartMonday.plusDays((week - 1) * 7L + d - 1) == today
+        }
+    }
+    var nowHour by remember {
+        mutableFloatStateOf(LocalTime.now().let { it.hour + it.minute / 60f })
+    }
+    // 对齐到分钟边界刷新（参考源码做法），时间线不会越走越偏
+    LaunchedEffect(Unit) {
+        while (true) {
+            val t = LocalTime.now()
+            nowHour = t.hour + t.minute / 60f
+            delay((60 - t.second) * 1000L - t.nano / 1_000_000L)
+        }
+    }
+    val shadowColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.25f)
 
     Column(modifier.fillMaxSize()) {
         // ---- 顶部：日期范围 + 第几周（点击可切换周次）----
@@ -442,6 +470,58 @@ fun TimetableAxis(
                             }
                         }
                     }
+                }
+
+                // ---- 当前时间红线：只画在今天的列内，红线 + 左端圆点 + 渐变阴影 ----
+                if (todayColumn != null) {
+                    val col = todayColumn
+                    val now = nowHour
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .drawBehind {
+                                // 超出坐标轴范围（深夜/凌晨）不画
+                                if (now < startF || now > endF) return@drawBehind
+                                val y = AxisTime.toY(now, hourPx, startF)
+                                val cw = cellW.toPx()
+                                val left = rulerWidth.toPx() + cw * (col - 1)
+                                val right = left + cw
+                                val lineW = 1.5.dp.toPx()
+
+                                // 线上下渐隐阴影带，让红线不突兀（参考源码同款）
+                                val shadowH = 14.dp.toPx()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, shadowColor, Color.Transparent),
+                                        startY = y - shadowH / 2f,
+                                        endY = y + shadowH / 2f,
+                                    ),
+                                    topLeft = Offset(left, y - shadowH / 2f),
+                                    size = Size(cw, shadowH),
+                                )
+                                // 左端圆点周围的圆形光晕
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(shadowColor, Color.Transparent),
+                                        center = Offset(left, y),
+                                        radius = shadowH,
+                                    ),
+                                    radius = shadowH,
+                                    center = Offset(left, y),
+                                )
+                                drawLine(
+                                    color = Color.Red,
+                                    strokeWidth = lineW,
+                                    start = Offset(left, y),
+                                    end = Offset(right, y),
+                                )
+                                drawCircle(
+                                    color = Color.Red,
+                                    radius = lineW * 2,
+                                    center = Offset(left, y),
+                                )
+                            },
+                    )
                 }
             }
         }
