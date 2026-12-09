@@ -37,6 +37,18 @@ import kotlinx.serialization.encodeToString
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
+/** 一次课表抓取落盘的结果，决定 UI 是否刷新、云是否推送、节流如何记账 */
+enum class TimetableUpdate {
+    /** 与缓存不同，已写入新数据 */
+    CHANGED,
+
+    /** 与缓存完全一致，未写库（可拉长下次自动抓取间隔） */
+    UNCHANGED,
+
+    /** 结果明显残缺（课程数远少于缓存），拒绝覆盖，旧课表保持不变 */
+    REJECTED_PARTIAL,
+}
+
 /**
  * 统一仓库：按 SessionStore 的 demo 开关路由 Mock / 真实数据源。
  * 真实数据源当前为骨架（成理接口路径待联调校准），失败时回落 Mock 并置标记。
@@ -100,6 +112,25 @@ class Repository(
 
     fun setAutoRefreshFailed(failed: Boolean) {
         _autoRefreshFailed.value = failed
+    }
+
+    /**
+     * WebView 会话链路互斥标记（只放内存）：
+     * CAS 票据是一次性的，课表抓取、静默重登、登录页同时跑会互相抢 Cookie / 消费票据，
+     * 表现为「重新登录失败 / 登录无效」。谁在跑谁置位，其余链路必须让位。
+     */
+    private val _scrapeBusy = MutableStateFlow(false)
+    val scrapeBusy: StateFlow<Boolean> = _scrapeBusy.asStateFlow()
+
+    private val _autoLoginBusy = MutableStateFlow(false)
+    val autoLoginBusy: StateFlow<Boolean> = _autoLoginBusy.asStateFlow()
+
+    fun setScrapeBusy(busy: Boolean) {
+        _scrapeBusy.value = busy
+    }
+
+    fun setAutoLoginBusy(busy: Boolean) {
+        _autoLoginBusy.value = busy
     }
 
     suspend fun setThemeMode(mode: String) = store.setThemeMode(mode)
@@ -280,20 +311,29 @@ class Repository(
 
     /**
      * 聚焦页是否应该自动抓课表（节流判断集中在这里）：
-     * - 成功后 6 小时内不重抓（课表很稳定）
      * - **失败后 10 分钟内不重试**（旧逻辑失败也记 6 小时，登录成功后一旦
      *   首次抓取失败，用户会被锁在空课表里半天——2026-12-08 实测踩坑）
+     * - 成功后按「连续无变化次数」退避：6h → 12h → 24h 封顶。
+     *   课表一学期几乎不动，每次都全链路重抓（门户→SSO→课表页）纯属浪费时间和教务配额。
      */
     suspend fun shouldAutoScrape(): Boolean {
         val now = System.currentTimeMillis()
         val failedAt = store.lastScrapeFailedAt()
         if (failedAt != 0L && now - failedAt < 10 * 60 * 1000L) return false
         val last = store.lastScrapeAt()
-        return last == 0L || now - last > 6 * 60 * 60 * 1000L
+        if (last == 0L) return true
+        val unchanged = store.scrapeUnchangedCount()
+        val windowMs = when {
+            unchanged >= 3 -> 24L * 60 * 60 * 1000
+            unchanged >= 1 -> 12L * 60 * 60 * 1000
+            else -> 6L * 60 * 60 * 1000
+        }
+        return now - last > windowMs
     }
 
-    /** 抓课表成功：成功节流生效，失败标记清零 */
-    suspend fun markScrapeSucceeded() = store.markScrapeSucceeded(System.currentTimeMillis())
+    /** 抓课表成功：成功节流生效，失败标记清零；unchanged=本次课表与缓存一致（拉长下次间隔） */
+    suspend fun markScrapeSucceeded(unchanged: Boolean) =
+        store.markScrapeSucceeded(System.currentTimeMillis(), unchanged)
 
     /** 抓课表失败：只记失败短节流，不影响成功时间戳 */
     suspend fun markScrapeFailed() = store.markScrapeFailed()
@@ -308,32 +348,69 @@ class Repository(
      *   非 0 时用它反推学期第一周周一并持久化（见 [QzTermParser]），
      *   这样换学期不必再手改代码里的日期。
      */
-    suspend fun cacheTimetable(courses: List<Course>, weekOfTerm: Int = 0) {
-        store.saveTimetableJson(json.encodeToString(courses))
+    /**
+     * 保存 WebView 抓取并解析后的真实课表。
+     *
+     * 两道防「课表消失 / 布局大变」的闸：
+     * 1. **不完整拒绝覆盖**：新结果课程数不到缓存的一半，说明页面只渲染出一半
+     *    或周次过滤不对，直接覆盖会让课表凭空少一半——拒绝写入，保留旧课表；
+     * 2. **无变化跳过**：序列化结果与缓存逐字节相同就不写库、不触发学期校准、
+     *    不刷新 UI，只由调用方拉长下次抓取间隔。
+     *
+     * @param weekOfTerm 教务页面探测到的「当前第几周」，0 表示没探测到。
+     *   非 0 时用它反推学期第一周周一并持久化（见 [QzTermParser]），
+     *   这样换学期不必再手改代码里的日期。
+     */
+    suspend fun cacheTimetable(courses: List<Course>, weekOfTerm: Int = 0): TimetableUpdate {
+        val cached = store.timetableJson()
+        val old = cached?.takeIf { it.isNotBlank() }?.let {
+            runCatching { json.decodeFromString<List<Course>>(it) }.getOrNull()
+        }
+        if (old != null && old.isNotEmpty() && courses.size * 2 < old.size &&
+            old.toSet().containsAll(courses)
+        ) {
+            // 只有「新结果是旧课表的真子集且少于一半」才判残缺——页面只渲染出一半时正是这种形态；
+            // 若包含新课程（换学期、调课重排），那是真实变化，不能拦。
+            android.util.Log.w(
+                "GradeScrape",
+                "新抓 ${courses.size} 门全是旧 ${old.size} 门的子集，判定为残缺渲染，拒绝覆盖",
+            )
+            return TimetableUpdate.REJECTED_PARTIAL
+        }
+        val newJson = json.encodeToString(courses)
+        if (newJson == cached) {
+            android.util.Log.i("GradeScrape", "课表与缓存一致，跳过写入与校准")
+            return TimetableUpdate.UNCHANGED
+        }
+        store.saveTimetableJson(newJson)
 
-        val derived = QzTermParser.deriveTermStartMonday(weekOfTerm) ?: return
+        val derived = QzTermParser.deriveTermStartMonday(weekOfTerm) ?: return TimetableUpdate.CHANGED
         val current = SchoolCalendar.termStartMonday
         android.util.Log.i(
             "QzTerm",
             "探测到周次=$weekOfTerm → 推出学期起始日=$derived，当前使用=$current",
         )
         // 灰度自动校准：页面周次很容易探测错，一次命中不敢直接覆盖（改坏了所有课都会算错周），
-        // 因此要求「连续两次探测结果完全一致」才写库；候选值持久化，跨进程仍然有效。
+        // 因此要求「连续探测结果完全一致」才写库；候选值持久化，跨进程仍然有效。
         if (!store.autoCalibrateTerm.first()) {
             android.util.Log.i("QzTerm", "自动校准已关闭，跳过")
-            return
+            return TimetableUpdate.CHANGED
         }
-        if (QzTermParser.isFarApart(current, derived, maxDays = 45)) {
-            android.util.Log.w("QzTerm", "与当前值相差超过 45 天，按可疑值处理")
+        // 与当前值相差超过 45 天：多半是周次误探测（换学期的合法跳变也会走到这里），
+        // 因此可疑值要求连续 3 次一致才落库，正常值仍是 2 次。
+        val farApart = QzTermParser.isFarApart(current, derived, maxDays = 45)
+        val requiredHits = if (farApart) 3 else 2
+        if (farApart) {
+            android.util.Log.w("QzTerm", "与当前值相差超过 45 天，需连续 $requiredHits 次一致才校准")
         }
         val pending = store.termStartCandidate()
         if (pending?.first == derived.toString()) {
             val times = pending.second + 1
-            if (times >= 2) {
+            if (times >= requiredHits) {
                 store.saveTermStartMonday(derived.toString())
                 SchoolCalendar.termStartMonday = derived
                 store.clearTermStartCandidate()
-                android.util.Log.i("QzTerm", "连续 2 次一致，已校准学期起始日=$derived")
+                android.util.Log.i("QzTerm", "连续 $times 次一致，已校准学期起始日=$derived")
             } else {
                 store.setTermStartCandidate(derived.toString(), times)
             }
@@ -341,6 +418,7 @@ class Repository(
             store.setTermStartCandidate(derived.toString(), 1)
             android.util.Log.i("QzTerm", "记录候选学期起始日=$derived（等待下次确认）")
         }
+        return TimetableUpdate.CHANGED
     }
 
     /** 读出已持久化的学期第一周周一（启动时调用，覆盖硬编码默认值） */

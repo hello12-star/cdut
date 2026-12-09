@@ -446,9 +446,10 @@ fun OptionsScreen(
                     title = "刷新登录状态 / 切换账号",
                     subtitle = "重新走统一认证，可改用另一个账号",
                     onClick = {
-                        // 先清掉旧会话 Cookie：否则 CAS 会认旧登录态直接跳回去，换不了账号
-                        CookieManager.getInstance().removeAllCookies(null)
-                        CookieManager.getInstance().flush()
+                        // 不再进来就清 Cookie：清完如果用户中途取消登录，会话已死但
+                        // 登录态还在，之后所有抓取都报「登录已过期」——这正是
+                        // 「刷新登录容易无效」的成因。改由登录页在检测到输入了
+                        // 不同账号时再清（同账号刷新保留会话，TGC 还有效时秒过）。
                         // 顺手检查一次更新；结果会显示在选项页顶部，不打断登录
                         scope.launch { UpdateManager.check(context) }
                         onRelogin()

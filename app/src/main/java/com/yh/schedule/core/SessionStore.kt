@@ -48,6 +48,12 @@ class SessionStore(private val context: Context) {
         /** 上次抓课表失败的时间戳（ms）。0 / 不存在 = 最近没有失败；用于失败后的短节流 */
         private val KEY_LAST_SCRAPE_FAIL = longPreferencesKey("last_scrape_fail_at")
 
+        /**
+         * 连续「抓取成功但课表无变化」的次数。
+         * 课表一学期几乎不动，每次都全链路重抓纯属浪费；无变化时用它拉长自动抓取间隔。
+         */
+        private val KEY_SCRAPE_UNCHANGED = intPreferencesKey("scrape_unchanged_count")
+
         /** 上次自动备份的时间戳（ms）。0 / 不存在 = 从未备份 */
         private val KEY_LAST_AUTO_BACKUP = longPreferencesKey("last_auto_backup_at")
 
@@ -289,16 +295,28 @@ class SessionStore(private val context: Context) {
         context.dataStore.data.first()[KEY_LAST_SCRAPE] ?: 0L
 
     suspend fun markScrapeAt(ms: Long) {
-        context.dataStore.edit { it[KEY_LAST_SCRAPE] = ms }
+        context.dataStore.edit {
+            it[KEY_LAST_SCRAPE] = ms
+            // 清节流标记（换账号 / 用户主动清缓存）时退避计数一并归零，下次立即重抓
+            if (ms == 0L) it.remove(KEY_SCRAPE_UNCHANGED)
+        }
     }
 
-    /** 抓课表成功：记录成功时刻，并清掉失败标记 */
-    suspend fun markScrapeSucceeded(ms: Long) {
+    /**
+     * 抓课表成功：记录成功时刻，并清掉失败标记。
+     * @param unchanged 本次抓到的课表与缓存完全一致 → 退避计数 +1（自动抓取间隔逐级拉长）；
+     *                  有变化 → 归零，恢复最短间隔紧盯变化。
+     */
+    suspend fun markScrapeSucceeded(ms: Long, unchanged: Boolean) {
         context.dataStore.edit {
             it[KEY_LAST_SCRAPE] = ms
             it[KEY_LAST_SCRAPE_FAIL] = 0L
+            it[KEY_SCRAPE_UNCHANGED] = if (unchanged) (it[KEY_SCRAPE_UNCHANGED] ?: 0) + 1 else 0
         }
     }
+
+    suspend fun scrapeUnchangedCount(): Int =
+        context.dataStore.data.first()[KEY_SCRAPE_UNCHANGED] ?: 0
 
     /** 抓课表失败：单独记失败时刻，供失败短节流判断 */
     suspend fun markScrapeFailed() {

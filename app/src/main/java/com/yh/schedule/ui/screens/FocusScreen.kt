@@ -79,6 +79,7 @@ import com.yh.schedule.core.SchoolCalendar
 import com.yh.schedule.core.TimeTableItem
 import com.yh.schedule.core.TimeTableType
 import com.yh.schedule.data.Repository
+import com.yh.schedule.data.TimetableUpdate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -145,6 +146,12 @@ fun FocusScreen(
     onEditEvent: (CustomEvent) -> Unit = {},
     /** 后台自动刷新登录失败时，点「重新登录」回到统一认证 */
     onRelogin: () -> Unit = {},
+    /**
+     * 登录页覆盖层打开时置 true：必须停掉抓取 WebView。
+     * 两个 WebView 共用全局 CookieManager，CAS 票据又是一次性的，
+     * 同时跑必然一个成功一个「登录已过期」——这就是重新登录容易无效的根源。
+     */
+    paused: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(pageCount = { 2 })
@@ -195,8 +202,17 @@ fun FocusScreen(
     // 进 App 后检查一次教务系统。
     // 用「上次尝试时间」判据（持久化），而不是进程级 object：
     // 后者一旦某条重置路径漏掉，就会永远不自动抓取，而且现象是静默无动作、极难排查。
-    // 6 小时内不重复自动抓；换账号时会由 AppNav 清掉这个时间戳。
-    LaunchedEffect(Unit) {
+    // 成功后按无变化次数退避（6h→12h→24h）；换账号时会由 AppNav 清掉这个时间戳。
+    //
+    // paused（登录页打开）/ 静默重登进行中都必须让位：抓取 WebView 与它们的
+    // WebView 共用全局 CookieManager，同时跑会互抢一次性票据，两边一起失败。
+    val autoLoginBusy by repo.autoLoginBusy.collectAsState()
+    LaunchedEffect(paused, autoLoginBusy) {
+        if (paused || autoLoginBusy) {
+            // 直接拆掉正在跑的抓取 WebView（onRelease 会销毁），等对方结束再续
+            checking = false
+            return@LaunchedEffect
+        }
         // 已登录用户可能早于网络探测就进到主页：抓取必须等接入方式确定，
         // 否则会拿默认的 VPN 通道去打校园网直连。
         com.yh.schedule.core.NetworkAccess.ready.first { it }
@@ -212,6 +228,12 @@ fun FocusScreen(
         }
     }
 
+    // 抓取进行中要让静默重登知道（互斥的另一半）；离开组合时兜底清标记
+    LaunchedEffect(checking) { repo.setScrapeBusy(checking) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { repo.setScrapeBusy(false) }
+    }
+
     // 失败提示不自动消失：抓不到课表时用户需要看清原因（点卡片可重试，成功后自然消失）
     if (checking) {
         TimetableScraper(
@@ -223,14 +245,27 @@ fun FocusScreen(
                     scope.launch { repo.markScrapeFailed() }
                     authError = "抓到页面但解析出 0 门课（可能登录已过期或本学期无课）"
                 } else {
-                    authError = null
                     // 抓取成功说明当前会话可用，之前后台刷新失败的提示已经过期
                     repo.setAutoRefreshFailed(false)
                     scope.launch {
-                        repo.markScrapeSucceeded()
-                        repo.cacheTimetable(parsed, weekOfTerm)
-                        refreshTick++
-                        repo.cloud.silentPushAfterScrape()
+                        when (repo.cacheTimetable(parsed, weekOfTerm)) {
+                            TimetableUpdate.CHANGED -> {
+                                authError = null
+                                repo.markScrapeSucceeded(unchanged = false)
+                                refreshTick++
+                                repo.cloud.silentPushAfterScrape()
+                            }
+                            TimetableUpdate.UNCHANGED -> {
+                                // 课表没变：不写缓存、不刷 UI、不推云，只把下次自动抓取间隔拉长
+                                authError = null
+                                repo.markScrapeSucceeded(unchanged = true)
+                            }
+                            TimetableUpdate.REJECTED_PARTIAL -> {
+                                // 会话是好的，但结果残缺：保留旧课表，按失败短节流稍后重试
+                                repo.markScrapeFailed()
+                                authError = "抓取结果明显不完整，已保留上次课表（稍后自动重试）"
+                            }
+                        }
                     }
                 }
             },
@@ -358,6 +393,8 @@ fun FocusScreen(
                 onRefresh = {
                     scope.launch {
                         com.yh.schedule.core.NetworkAccess.ready.first { it }
+                        // 静默重登正在跑：让位，避免两个 WebView 抢一次性票据
+                        if (repo.autoLoginBusy.value) return@launch
                         authError = null
                         checking = true
                         eduTick++
@@ -443,9 +480,12 @@ fun FocusScreen(
                                     checking = checking,
                                     error = authError,
                                     onRetry = {
-                                        authError = null
-                                        checking = true
-                                        eduTick++
+                                        scope.launch {
+                                            if (repo.autoLoginBusy.value) return@launch
+                                            authError = null
+                                            checking = true
+                                            eduTick++
+                                        }
                                     },
                                 )
                             }

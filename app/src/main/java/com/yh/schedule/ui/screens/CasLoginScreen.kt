@@ -106,12 +106,17 @@ fun CasLoginScreen(
     var loginSubmitted by remember { mutableStateOf(false) }
     var webRef by remember { mutableStateOf<WebView?>(null) }
     var retryCount = 0
+    // 当前已登录的账号：只有用户输入的账号与它不同才清 Cookie（见 submit）
+    var prevAccount by remember { mutableStateOf<String?>(null) }
+    var cookiesClearedForSwitch by remember { mutableStateOf(false) }
+    var pendingSwitchSubmit by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
 
     // 自动填充上次保存的账号密码（对齐原版 saveInput）：用户可以直接点登录，
     // 换账号也只需在原值上改，不用从空开始敲
     LaunchedEffect(Unit) {
+        prevAccount = repo.currentAccount()
         repo.savedCredentials()?.let { (a, p) ->
             if (account.isBlank()) account = a
             if (password.isBlank()) password = p
@@ -197,6 +202,24 @@ fun CasLoginScreen(
         loginSubmitted = true
         // 重新发起时清掉上一轮的红字
         error = null
+        // 换账号才清旧会话：CAS 认旧 TGC 会直接跳回，新账号密码根本没机会输入。
+        // 清完重载登录页，onPageFinished 检测到 pendingSwitchSubmit 自动再提交。
+        // 同账号刷新不清 Cookie——会话得以保留，用户中途取消也不会把登录态搞坏，
+        // 且 TGC 还有效时页面会直接自动跳回，一两秒就完成"刷新"。
+        val last = prevAccount
+        val switching = !cookiesClearedForSwitch &&
+                !last.isNullOrBlank() &&
+                !last.equals(account.trim(), ignoreCase = true)
+        if (switching) {
+            cookiesClearedForSwitch = true
+            pendingSwitchSubmit = true
+            status = "切换账号，正在清除旧会话…"
+            CookieManager.getInstance().removeAllCookies {
+                CookieManager.getInstance().flush()
+                view.loadUrl(CAS_LOGIN_URL)
+            }
+            return
+        }
         status = "正在登录…"
         val js = """
             (function(){
@@ -418,7 +441,12 @@ fun CasLoginScreen(
                                             pageReady = true
                                             if (!busy) status = "输入学号密码后点「登录」"
                                         }
-                                        if (busy) diagnose(view!!)
+                                        // 换账号清完 Cookie 重载后自动再提交一次，用户无感
+                                        val wv = view
+                                        if (wv != null && pendingSwitchSubmit) {
+                                            pendingSwitchSubmit = false
+                                            wv.postDelayed({ submit(wv) }, 600)
+                                        } else if (busy) diagnose(view!!)
                                     }
                                     u.contains("sso/login") ||
                                             u.contains("Logon.do") ||
@@ -432,13 +460,18 @@ fun CasLoginScreen(
                                             u.contains("vpn.cdut.edu.cn/portal") ||
                                             u.contains(com.yh.schedule.core.WebConst.VPN_PROXY_HOST) ||
                                             u.contains("jw.cdut.edu.cn") -> {
-                                        // 已经带着有效 CAS 会话直接跳进教务主框架（用户没点「登录」也能到）
-                                        // 同样算登录成功，否则会卡在表单上一直显示"环境准备较慢"
-                                        val reachedMain = u.contains("jsxsd/framework") ||
-                                                u.contains("xsMainV")
+                                        // 落到门户/教务域就说明会话有效。
+                                        // 用户没任何操作也自动到了这里（同账号刷新、旧 TGC 仍有效）
+                                        // 同样算成功——这正是「刷新登录」的秒过快速路径；
+                                        // 只有当用户已把账号改成别的（想切换账号）才不自动关页面，
+                                        // 否则会打断切换流程、永远登不上新账号。
+                                        val last = prevAccount
+                                        val editingSwitch = !last.isNullOrBlank() &&
+                                                account.trim() != last.trim()
                                         if (!handled &&
-                                            (busy || loginSubmitted || showWebView || reachedMain)
-                                        ) {                                            handled = true
+                                            (busy || loginSubmitted || showWebView || !editingSwitch)
+                                        ) {
+                                            handled = true
                                             loginSubmitted = false
                                             busy = false
                                             status = "登录成功，正在保存…"
@@ -494,6 +527,11 @@ fun CasLoginScreen(
                                                             " 四个域的 cookie 均为空，请重试"
                                                 }
                                             }
+                                        } else if (!handled && editingSwitch) {
+                                            // 旧会话自动放行、但用户已改账号：不关页面，
+                                            // 放开按钮让他点「登录」走切换流程（清 Cookie→重载→自动提交）
+                                            pageReady = true
+                                            status = "旧会话仍有效，点「登录」即可切换到新账号"
                                         }
                                     }
                                 }

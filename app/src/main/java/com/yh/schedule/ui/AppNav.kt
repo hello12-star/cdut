@@ -317,6 +317,7 @@ fun MainNav(
                 openCourseSearch = { nav.navigate("courses") },
                 onRelogin = { showRelogin = true },
                 onUiReady = { mainUiReady = true },
+                reloginOpen = showRelogin,
             ) }
             composable(
                 route = "web?url={url}&title={title}",
@@ -387,9 +388,15 @@ fun MainNav(
         }
 
         // 静默重登：冷启动刷新（D4）或网络接入方式切换时各触发一次，不阻塞界面。
+        // 必须与课表抓取、手动登录页串行：三者都用全局 CookieManager，
+        // CAS 票据一次性，并发跑必然互相消费对方的票据（重新登录失败/无效的根源之一）。
         val creds = autoLoginCreds
         val reloginReason = autoLoginReason
-        if (creds != null && reloginReason != null && !autoLoginDone) {
+        val scrapeBusy by repo.scrapeBusy.collectAsState()
+        val autoLoginActive = creds != null && reloginReason != null &&
+                !autoLoginDone && !showRelogin && !scrapeBusy
+        LaunchedEffect(autoLoginActive) { repo.setAutoLoginBusy(autoLoginActive) }
+        if (autoLoginActive) {
             com.yh.schedule.ui.screens.AutoLoginRefresher(
                 account = creds.first,
                 password = creds.second,
@@ -454,6 +461,8 @@ private fun MainScaffold(
     openCourseSearch: () -> Unit = {},
     onRelogin: () -> Unit = {},
     onUiReady: () -> Unit = {},
+    /** 登录覆盖层是否打开：打开时聚焦页必须暂停抓取 WebView，避免抢会话 */
+    reloginOpen: Boolean = false,
 ) {
     val tabs = listOf(
         Tab("课程表", Icons.Filled.CalendarMonth),
@@ -533,6 +542,7 @@ private fun MainScaffold(
                         },
                         onEditEvent = { overlay = Overlay.Edit(it) },
                         onRelogin = onRelogin,
+                        paused = reloginOpen,
                     )
                     2 -> QueryCenterScreen(
                         repo = repo,
