@@ -2,11 +2,11 @@
 
 成都理工大学校园课表与日程助手（Android · Kotlin · Jetpack Compose）。
 
-**当前版本：0.2.9（debug）** ｜ 最低系统：Android 8.0（API 26） ｜ 包名：`com.yh.schedule`
+**当前版本：0.2.10（debug）** ｜ 最低系统：Android 8.0（API 26） ｜ 包名：`com.yh.schedule`
 
-**下载安装包：[掌上成理 0.2.9-debug.apk](https://gitee.com/hellogitee-star/cdut/releases/download/v0.2.9/cdut-helper-0.2.9-debug.apk)**
+**下载安装包：[掌上成理 0.2.10-debug.apk](https://gitee.com/hellogitee-star/cdut/releases/download/v0.2.10/cdut-helper-0.2.10-debug.apk)**
 
-> 0.2.9：重新登录与课表抓取稳定性修复——刷新登录不再抢先清空会话（同账号且旧会话有效时秒过，中途取消登录不再把会话弄死）；登录页 / 静默重登 / 抓取三类 WebView 互斥调度，不再互抢一次性 CAS 票据；课表无变化时跳过写缓存与界面刷新，自动抓取间隔按连续无变化次数逐级退避（6h→12h→24h）；残缺抓取结果拒绝覆盖旧课表；学期起始日可疑值需连续 3 次探测一致才校准。其余同 0.2.8（课程详情页学分 / 性质 / 编号）。
+> 0.2.10：课程详情页的学分 / 性质 / 编号改为**随课表抓取自动补抓**，不必等点开才出现；周次探测加双采样防误校准（修复页面未加载完时误读周次导致学期起始日被写坏、课表整周错乱）；课表页新增**当前时间红线**（只画在今天的列，每分钟刷新）。其余同 0.2.9（重新登录与抓取稳定性修复）。
 
 > 个人自用工具，不上架应用商店。密码经 Android Keystore 加密后保存，
 > 教务登录全部在官方 WebView 页面完成。
@@ -29,14 +29,14 @@
 
 ## 下载与安装
 
-1. 从 Gitee Release 下载 [掌上成理 0.2.9](https://gitee.com/hellogitee-star/cdut/releases/tag/v0.2.9)
-   （`cdut-helper-0.2.9-debug.apk`，约 20 MB，可覆盖旧版升级）。
+1. 从 Gitee Release 下载 [掌上成理 0.2.10](https://gitee.com/hellogitee-star/cdut/releases/tag/v0.2.10)
+   （`cdut-helper-0.2.10-debug.apk`，约 20 MB，可覆盖旧版升级）。
 2. 手机允许「安装未知来源应用」后安装。
 3. 打开 App → 统一身份认证登录（学号 + 密码）。
    校外或使用流量时会自动走 WebVPN，无需安装任何 VPN 客户端。
 
 > 如果之前装的是**正式签名 0.2.1 / 0.2.5 / 0.2.6 / 0.2.7**，请下载 `cdut-helper-0.2.7.apk`（正式签名，约 3 MB，在 v0.2.7 页面）覆盖安装，数据保留；它不能接收应用内更新，后续要升级需卸载后改装 debug 版。
-> 如果之前装的是 **debug 版 0.2.2 ~ 0.2.8**，请下载 `cdut-helper-0.2.9-debug.apk`（约 21 MB）直接覆盖升级。
+> 如果之前装的是 **debug 版 0.2.2 ~ 0.2.9**，请下载 `cdut-helper-0.2.10-debug.apk`（约 21 MB）直接覆盖升级。
 > 两个签名的包不能互相覆盖；装错时系统会提示「应用未安装」，换另一个即可，不会损坏旧数据。
 
 > 0.2.2 起每个版本使用独立 Release 页面（`v0.2.2`、`v0.2.3`…）；
