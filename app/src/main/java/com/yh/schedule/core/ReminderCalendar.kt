@@ -23,8 +23,6 @@ import java.time.temporal.ChronoUnit
 object ReminderCalendar {
 
     private const val MARK = "[掌上成理提醒]"
-    private const val REMINDER_HOUR = 22
-    private const val REMINDER_MINUTE = 0
     private const val SEMESTER_WEEKS = 20L
 
     data class ReminderDay(
@@ -77,6 +75,8 @@ object ReminderCalendar {
         courses: List<Course>,
         exams: List<Exam>,
         termStart: LocalDate,
+        hour: Int = 22,
+        minute: Int = 0,
     ): Int {
         if (!hasPermission(context)) throw SecurityException("缺少日历权限")
         val calendarId = writableCalendarId(context)
@@ -86,11 +86,12 @@ object ReminderCalendar {
 
         val zone = ZoneId.systemDefault()
         val resolver = context.contentResolver
+        val reminderTime = LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
         val days = buildDays(courses, exams, termStart)
         days.forEach { day ->
             val remindAt = LocalDateTime.of(
                 day.date.minusDays(1),
-                LocalTime.of(REMINDER_HOUR, REMINDER_MINUTE),
+                reminderTime,
             )
             val title = when {
                 day.courses.isNotEmpty() && day.exams.isNotEmpty() -> "明天有课和考试"

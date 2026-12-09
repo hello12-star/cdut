@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -44,11 +45,17 @@ class SessionStore(private val context: Context) {
         /** 上次尝试抓课表的时间戳（ms）。0 / 不存在 = 从未抓过 */
         private val KEY_LAST_SCRAPE = longPreferencesKey("last_scrape_at")
 
+        /** 上次抓课表失败的时间戳（ms）。0 / 不存在 = 最近没有失败；用于失败后的短节流 */
+        private val KEY_LAST_SCRAPE_FAIL = longPreferencesKey("last_scrape_fail_at")
+
         /** 上次自动备份的时间戳（ms）。0 / 不存在 = 从未备份 */
         private val KEY_LAST_AUTO_BACKUP = longPreferencesKey("last_auto_backup_at")
 
         /** 课程颜色覆盖：JSON 的 {课程名: 调色板索引} */
         private val KEY_COURSE_COLORS = stringPreferencesKey("course_color_overrides")
+
+        /** 课程附加信息映射：JSON 的 {归一化课程名: CourseMeta}，来自成绩查询页（隐藏 WebView 抓取） */
+        private val KEY_COURSE_META = stringPreferencesKey("course_meta_json")
 
         /** 课表配色模式：true=多彩，false=统一 */
         private val KEY_COLORFUL_COURSES = booleanPreferencesKey("colorful_courses")
@@ -93,6 +100,11 @@ class SessionStore(private val context: Context) {
 
         /** 上次成功登录时使用的接入方式：true=WebVPN，false=校园网直连。旧版本没有该键 */
         private val KEY_LOGIN_ACCESS_VPN = booleanPreferencesKey("login_access_vpn")
+
+        /** 上课/考试日历提醒开关与提醒时间（默认 22:00） */
+        private val KEY_REMINDER_ENABLED = booleanPreferencesKey("reminder_enabled")
+        private val KEY_REMINDER_HOUR = intPreferencesKey("reminder_hour")
+        private val KEY_REMINDER_MINUTE = intPreferencesKey("reminder_minute")
     }
 
     val demoMode: Flow<Boolean> = context.dataStore.data.map { it[KEY_DEMO_MODE] ?: true }
@@ -185,7 +197,14 @@ class SessionStore(private val context: Context) {
     }
 
     suspend fun setDemoMode(on: Boolean) {
-        context.dataStore.edit { it[KEY_DEMO_MODE] = on }
+        context.dataStore.edit {
+            it[KEY_DEMO_MODE] = on
+            if (!on && it[KEY_ACCOUNT] == "演示用户") {
+                it[KEY_LOGGED_IN] = false
+                it.remove(KEY_ACCOUNT)
+            }
+            if (!on && it[KEY_LAST_ACCOUNT] == "演示用户") it.remove(KEY_LAST_ACCOUNT)
+        }
     }
 
     suspend fun markLoggedIn(account: String, password: String?, demo: Boolean) {
@@ -220,6 +239,30 @@ class SessionStore(private val context: Context) {
     suspend fun timetableJson(): String? =
         context.dataStore.data.first()[KEY_TIMETABLE_JSON]
 
+    /** 课程附加信息（归一化课程名 → 学分/性质/编号），来自成绩查询页 */
+    suspend fun courseMeta(): Map<String, CourseMeta> {
+        val raw = context.dataStore.data.first()[KEY_COURSE_META]
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            Json.decodeFromString<Map<String, CourseMeta>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
+    /**
+     * 合并写入课程附加信息（同名课以新值为准，旧键保留）。
+     * 不能整表替换：选课结果里个别行（多教师合并单元格）可能本轮解析失败，
+     * 整表替换会把之前抓到的课程冲掉。
+     */
+    suspend fun saveCourseMeta(map: Map<String, CourseMeta>) {
+        if (map.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val old = prefs[KEY_COURSE_META]?.let {
+                runCatching { Json.decodeFromString<Map<String, CourseMeta>>(it) }.getOrNull()
+            } ?: emptyMap()
+            prefs[KEY_COURSE_META] = Json.encodeToString(old + map)
+        }
+    }
+
     /** 当前保存的账号（可能为 null/空）。用于登录时判断是否换了账号 */
     suspend fun account(): String? =
         context.dataStore.data.first()[KEY_ACCOUNT]
@@ -248,6 +291,22 @@ class SessionStore(private val context: Context) {
     suspend fun markScrapeAt(ms: Long) {
         context.dataStore.edit { it[KEY_LAST_SCRAPE] = ms }
     }
+
+    /** 抓课表成功：记录成功时刻，并清掉失败标记 */
+    suspend fun markScrapeSucceeded(ms: Long) {
+        context.dataStore.edit {
+            it[KEY_LAST_SCRAPE] = ms
+            it[KEY_LAST_SCRAPE_FAIL] = 0L
+        }
+    }
+
+    /** 抓课表失败：单独记失败时刻，供失败短节流判断 */
+    suspend fun markScrapeFailed() {
+        context.dataStore.edit { it[KEY_LAST_SCRAPE_FAIL] = System.currentTimeMillis() }
+    }
+
+    suspend fun lastScrapeFailedAt(): Long =
+        context.dataStore.data.first()[KEY_LAST_SCRAPE_FAIL] ?: 0L
 
     /** 上次自动备份时间（ms）。0 = 从未备份 */
     suspend fun lastAutoBackupAt(): Long =
@@ -287,6 +346,29 @@ class SessionStore(private val context: Context) {
 
     suspend fun setColorfulCourses(on: Boolean) {
         context.dataStore.edit { it[KEY_COLORFUL_COURSES] = on }
+    }
+
+    // ---------- 上课/考试提醒 ----------
+
+    val reminderEnabled: Flow<Boolean> =
+        context.dataStore.data.map { it[KEY_REMINDER_ENABLED] ?: false }
+
+    val reminderHour: Flow<Int> = context.dataStore.data.map { it[KEY_REMINDER_HOUR] ?: 22 }
+
+    val reminderMinute: Flow<Int> = context.dataStore.data.map { it[KEY_REMINDER_MINUTE] ?: 0 }
+
+    suspend fun setReminderEnabled(on: Boolean) {
+        context.dataStore.edit { it[KEY_REMINDER_ENABLED] = on }
+    }
+
+    /** 非法时间按 22:00 兜底，避免写进 25 点这种值 */
+    suspend fun setReminderTime(hour: Int, minute: Int) {
+        val h = if (hour in 0..23) hour else 22
+        val m = if (minute in 0..59) minute else 0
+        context.dataStore.edit {
+            it[KEY_REMINDER_HOUR] = h
+            it[KEY_REMINDER_MINUTE] = m
+        }
     }
 
     /** 课程颜色覆盖：{课程名: 调色板索引}，随 DataStore 变化实时刷新 */

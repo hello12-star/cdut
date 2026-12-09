@@ -74,6 +74,10 @@ object WebConst {
     val JW_TIMETABLE_URL: String get() = "$host/jsxsd/xskb/xskb_list.do"
     /** 考试安排（xsksap_query 会跳到 xsksap_list 的查询结果页） */
     val JW_EXAM_URL: String get() = "$host/jsxsd/xsks/xsksap_query"
+    /** 成绩查询（frameset 壳，结果表在子 frame，含「课程名称/学分」列） */
+    val JW_GRADE_URL: String get() = "$host/jsxsd/kscj/cjcx_frm"
+    /** 选课结果：本学期全部已选课程，自带学分/课程性质列——课程既定学分的数据源，不依赖成绩公布 */
+    val JW_XK_RESULT_URL: String get() = "$host/jsxsd/xkgl/xsxkjgcx"
     val JW_HOME_URL: String get() = "$host/jsxsd/"
 
     /** 抓取起始页：VPN 模式先到门户，直连模式直接进教务 */

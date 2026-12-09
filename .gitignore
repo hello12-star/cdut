@@ -38,6 +38,9 @@ extract_err.py
 build_log.txt
 wrapper_err.log
 
+# ---- 服务端本地数据库（含账号数据，禁止入库）----
+server/data/
+
 # ---- 内部分析 / 交接 / 规划文档（不入库）----
 HANDOVER*.md
 docs/

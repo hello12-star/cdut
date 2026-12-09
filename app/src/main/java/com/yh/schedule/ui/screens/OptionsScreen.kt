@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
@@ -49,6 +50,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -93,6 +95,8 @@ fun OptionsScreen(
     onRelogin: () -> Unit,
     /** 打开「维护与关于」页（开源引用 / 用户协议） */
     onOpenLicenses: () -> Unit = {},
+    /** 打开「云同步」页 */
+    onOpenCloudSync: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var account by remember { mutableStateOf<String?>(null) }
@@ -115,6 +119,19 @@ fun OptionsScreen(
     val infiniteWheel by repo.infiniteWheel.collectAsState(initial = true)
     val autoRefresh by repo.autoRefreshLogin.collectAsState(initial = false)
     val colorfulCourses by repo.colorfulCourses.collectAsState(initial = true)
+    val reminderEnabled by repo.reminderEnabled.collectAsState(initial = false)
+    val reminderHour by repo.reminderHour.collectAsState(initial = 22)
+    val reminderMinute by repo.reminderMinute.collectAsState(initial = 0)
+    val cloudSid by repo.cloud.studentId.collectAsState(initial = null)
+    val cloudVersion by repo.cloud.version.collectAsState(initial = 0)
+    var showReminderTime by remember { mutableStateOf(false) }
+    var hourDraft by remember { mutableStateOf("22") }
+    var minuteDraft by remember { mutableStateOf("00") }
+    LaunchedEffect(reminderHour, reminderMinute) {
+        hourDraft = reminderHour.toString().padStart(2, '0')
+        minuteDraft = reminderMinute.toString().padStart(2, '0')
+    }
+    val reminderTimeText = "%02d:%02d".format(reminderHour, reminderMinute)
     val autoCalibrateTerm by repo.autoCalibrateTerm.collectAsState(initial = true)
     val updateState by UpdateManager.state.collectAsState()
     // 接入方式是运行期自动判定的：订阅版本号，网络切换后这一行文案跟着更新
@@ -203,14 +220,16 @@ fun OptionsScreen(
                 val exams = repo.exams()
                 if (courses.isEmpty() && exams.isEmpty()) return@runCatching -1
                 withContext(Dispatchers.IO) {
-                    ReminderCalendar.sync(context, courses, exams, termStart)
+                    ReminderCalendar.sync(
+                        context, courses, exams, termStart, reminderHour, reminderMinute,
+                    )
                 }
             }
             result.onSuccess { count ->
                 Toast.makeText(
                     context,
                     if (count < 0) "没有可同步的课程或考试，请先刷新课表/考试"
-                    else "已写入 $count 天提醒；系统日历会在前一天 22:00 通知",
+                    else "已写入 $count 天提醒；系统日历会在前一天 $reminderTimeText 通知",
                     Toast.LENGTH_LONG,
                 ).show()
             }.onFailure {
@@ -376,8 +395,28 @@ fun OptionsScreen(
             OptionSection("提醒") {
                 OptionRow(
                     icon = Icons.Filled.Notifications,
+                    title = "自动提醒",
+                    subtitle = if (reminderEnabled) {
+                        "已开启：前一天 $reminderTimeText 由系统日历通知"
+                    } else {
+                        "已关闭；开启后同步课表/考试时自动写入日历"
+                    },
+                    onClick = {
+                        scope.launch { repo.setReminderEnabled(!reminderEnabled) }
+                    },
+                )
+                OptionDivider()
+                OptionRow(
+                    icon = Icons.Filled.DateRange,
+                    title = "提醒时间",
+                    subtitle = "$reminderTimeText（点按修改，提前一天提醒）",
+                    onClick = { showReminderTime = true },
+                )
+                OptionDivider()
+                OptionRow(
+                    icon = Icons.Filled.Notifications,
                     title = "同步上课/考试提醒",
-                    subtitle = "前一天 22:00 由系统日历通知；需日历权限",
+                    subtitle = "前一天 $reminderTimeText 由系统日历通知；需日历权限",
                     onClick = { askCalendar("sync") },
                 )
                 OptionDivider()
@@ -594,6 +633,21 @@ fun OptionsScreen(
         }
 
         item {
+            OptionSection("云同步") {
+                OptionRow(
+                    icon = Icons.Filled.Cloud,
+                    title = if (cloudSid == null) "登录云账号" else "云同步",
+                    subtitle = if (cloudSid == null) {
+                        "多设备同步课表、自定义日程、考试与提醒"
+                    } else {
+                        "学号 $cloudSid · 云端版本 v$cloudVersion"
+                    },
+                    onClick = onOpenCloudSync,
+                )
+            }
+        }
+
+        item {
             OptionSection("备份与恢复") {
                 OptionRow(
                     icon = Icons.Filled.Backup,
@@ -651,6 +705,53 @@ fun OptionsScreen(
                 )
             }
         }
+    }
+
+    if (showReminderTime) {
+        AlertDialog(
+            onDismissRequest = { showReminderTime = false },
+            title = { Text("提醒时间") },
+            text = {
+                Column {
+                    Text("提前一天提醒，时间范围 00:00-23:59")
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = hourDraft,
+                            onValueChange = { hourDraft = it.filter(Char::isDigit).take(2) },
+                            label = { Text("时") },
+                            singleLine = true,
+                            modifier = Modifier.width(100.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        OutlinedTextField(
+                            value = minuteDraft,
+                            onValueChange = { minuteDraft = it.filter(Char::isDigit).take(2) },
+                            label = { Text("分") },
+                            singleLine = true,
+                            modifier = Modifier.width(100.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val h = hourDraft.toIntOrNull()?.coerceIn(0, 23) ?: 22
+                        val m = minuteDraft.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                        scope.launch {
+                            repo.setReminderTime(h, m)
+                            repo.setReminderEnabled(true)
+                            repo.cloud.rebuildRemindersIfEnabled()
+                        }
+                        showReminderTime = false
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReminderTime = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showThemePicker) {

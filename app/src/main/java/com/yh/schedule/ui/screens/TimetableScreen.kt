@@ -712,10 +712,4 @@ private class ScrapeSession {
     @Volatile var released: Boolean = false
 }
 
-/** evaluateJavascript 回调是 JSON 字符串字面量，需还原 */
-private fun decodeJsString(raw: String?): String {
-    if (raw.isNullOrBlank() || raw == "null") return ""
-    return runCatching {
-        org.json.JSONTokener(raw).nextValue() as String
-    }.getOrDefault("")
-}
+// decodeJsString 复用 ExamScreen.kt 里的 internal 版本（同包同模块），不要在本文件再定义一份

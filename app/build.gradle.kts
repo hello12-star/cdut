@@ -32,8 +32,8 @@ android {
         applicationId = "com.yh.schedule"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.2.5"
+        versionCode = 19
+        versionName = "0.2.8"
     }
 
     buildTypes {
@@ -67,6 +67,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // 云同步页需要按 debug/release 决定是否允许改服务端地址
+        buildConfig = true
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -154,4 +156,5 @@ dependencies {
     implementation("androidx.glance:glance-appwidget:1.1.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

@@ -44,6 +44,7 @@ import com.yh.schedule.core.SessionStore
 import com.yh.schedule.data.Repository
 import com.yh.schedule.ui.screens.AddEventScreen
 import com.yh.schedule.ui.screens.AboutScreen
+import com.yh.schedule.ui.screens.CloudSyncScreen
 import com.yh.schedule.ui.screens.CourseDetailScreen
 import com.yh.schedule.ui.screens.DataPageScreen
 import com.yh.schedule.ui.screens.FocusScreen
@@ -107,6 +108,13 @@ fun AppRoot(app: CdutApp) {
         store.loggedIn.collect { value = it }
     }
     var showCasLogin by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var showCloudSync by remember { mutableStateOf(false) }
+    val cloudStudentId by repo.cloud.studentId.collectAsState(initial = null)
+    val canViewCloudCache = cloudStudentId != null && hasCache
+
+    LaunchedEffect(loggedIn, cloudStudentId) {
+        hasCache = repo.hasCachedTimetable()
+    }
 
     // 接入方式判定：校园网 WiFi 直连、蜂窝/校外 WiFi 走 VPN。
     // 登录页必须在判定完成后才渲染，避免把 CAS 页加载到错误的通道上；
@@ -159,7 +167,17 @@ fun AppRoot(app: CdutApp) {
         ) {
             // 已登录用户不再等网络探测：课表页只读缓存，首屏应先出现；
             // 需要联网的抓取/静默重登会自己等 NetworkAccess.ready。
-            if (!accessReady && loggedIn != true) {
+            if (showCloudSync) {
+                CloudSyncScreen(
+                    repo = repo.cloud,
+                    onBack = {
+                        rootScope.launch {
+                            hasCache = repo.hasCachedTimetable()
+                            showCloudSync = false
+                        }
+                    },
+                )
+            } else if (!accessReady && loggedIn != true && !canViewCloudCache) {
                 // 正在判定直连/VPN（WiFi 下最多等 2.5 秒探测）
                 androidx.compose.material3.CircularProgressIndicator(
                     modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
@@ -169,7 +187,8 @@ fun AppRoot(app: CdutApp) {
                 false -> when {
                     // 登录不上但本地上次同步过课表：直接进主界面看缓存，
                     // 不要因为认证超时让「看课表」这件事彻底做不了
-                    offlineView && hasCache -> MainNav(repo = repo, darkTheme = darkTheme)
+                    (offlineView && hasCache) || canViewCloudCache ->
+                        MainNav(repo = repo, darkTheme = darkTheme) { showCloudSync = true }
                     showCasLogin -> com.yh.schedule.ui.screens.CasLoginScreen(
                         repo = repo,
                         onSuccess = { onLoginDone() },
@@ -189,19 +208,24 @@ fun AppRoot(app: CdutApp) {
                     else -> LoginScreen(
                         repo = repo,
                         onCasLogin = { showCasLogin = true },
+                        onCloudSync = { showCloudSync = true },
                         onViewCache = if (hasCache) {
                             { offlineView = true }
                         } else null,
                     )
                 }
-                true -> MainNav(repo = repo, darkTheme = darkTheme)
+                true -> MainNav(repo = repo, darkTheme = darkTheme) { showCloudSync = true }
             }
         }
     }
 }
 
 @Composable
-fun MainNav(repo: Repository, darkTheme: Boolean = false) {
+fun MainNav(
+    repo: Repository,
+    darkTheme: Boolean = false,
+    onOpenCloudSync: () -> Unit,
+) {
     val nav = rememberNavController()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var showRelogin by remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -280,6 +304,7 @@ fun MainNav(repo: Repository, darkTheme: Boolean = false) {
         NavHost(navController = nav, startDestination = "main") {
             composable("main") { MainScaffold(
                 repo = repo,
+                onOpenCloudSync = onOpenCloudSync,
                 openWeb = { url, title ->
                     nav.navigate("web?url=${android.net.Uri.encode(url)}&title=${android.net.Uri.encode(title)}")
                 },
@@ -424,6 +449,7 @@ private fun MainScaffold(
     repo: Repository,
     openWeb: (String, String) -> Unit,
     openData: (String, String, String) -> Unit,
+    onOpenCloudSync: () -> Unit,
     openExam: () -> Unit = {},
     openCourseSearch: () -> Unit = {},
     onRelogin: () -> Unit = {},
@@ -522,6 +548,7 @@ private fun MainScaffold(
                         demo = demo,
                         onRelogin = onRelogin,
                         onOpenLicenses = { overlay = Overlay.About },
+                        onOpenCloudSync = onOpenCloudSync,
                     )
                 }
             }
@@ -589,6 +616,7 @@ private fun MainScaffold(
                 is Overlay.CourseDetail -> CourseDetailScreen(
                     courses = target.courses,
                     onDismiss = { overlay = null },
+                    repo = repo,
                 )
                 is Overlay.Grade -> GradeStatsScreen(
                     repo = repo,

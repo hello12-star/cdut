@@ -7,15 +7,24 @@ import com.yh.schedule.core.BackupEvent
 import com.yh.schedule.core.BackupPayload
 import com.yh.schedule.core.BackupPrefs
 import com.yh.schedule.core.Course
+import com.yh.schedule.core.CourseMeta
 import com.yh.schedule.core.Exam
 import com.yh.schedule.core.GradeItem
 import com.yh.schedule.core.QzClient
+import com.yh.schedule.core.QzGradeParser
 import com.yh.schedule.core.QzHtmlParser
 import com.yh.schedule.core.QzTermParser
 import com.yh.schedule.core.SchoolCalendar
 import com.yh.schedule.core.SessionStore
 import com.yh.schedule.core.TimeTableItem
 import com.yh.schedule.core.TimeTableType
+import com.yh.schedule.core.cloud.CloudPrefs
+import com.yh.schedule.core.cloud.CloudSyncRepository
+import com.yh.schedule.core.cloud.CloudTokenStore
+import com.yh.schedule.core.cloud.CoursePayload
+import com.yh.schedule.core.cloud.EventPayload
+import com.yh.schedule.core.cloud.ExamPayload
+import com.yh.schedule.core.cloud.SyncPayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +50,11 @@ class Repository(
     private val qz = QzClient(app)
     private val eventDao = db.customEventDao()
     private val examDao = db.examRecordDao()
+
+    /** 云同步：网络 + 令牌 + 冲突处理，UI 只跟它打交道 */
+    val cloud: CloudSyncRepository by lazy {
+        CloudSyncRepository(app, this, CloudTokenStore(app))
+    }
 
     val demoMode: Flow<Boolean> = store.demoMode
     val loggedIn: Flow<Boolean> = store.loggedIn
@@ -241,6 +255,13 @@ class Repository(
 
     /** 课表配色模式：true=多彩，false=统一 */
     val colorfulCourses: Flow<Boolean> = store.colorfulCourses
+    val reminderEnabled: Flow<Boolean> = store.reminderEnabled
+    val reminderHour: Flow<Int> = store.reminderHour
+    val reminderMinute: Flow<Int> = store.reminderMinute
+
+    suspend fun setDemoMode(on: Boolean) = store.setDemoMode(on)
+    suspend fun setReminderEnabled(on: Boolean) = store.setReminderEnabled(on)
+    suspend fun setReminderTime(hour: Int, minute: Int) = store.setReminderTime(hour, minute)
 
     suspend fun setColorfulCourses(on: Boolean) = store.setColorfulCourses(on)
 
@@ -258,10 +279,24 @@ class Repository(
     suspend fun markAutoBackupAt(ms: Long) = store.markAutoBackupAt(ms)
 
     /**
-     * 标记"刚尝试过抓取"。
-     * 失败也算——避免用户每次切到聚焦页都重抓，把本来就慢的教务拖垮。
+     * 聚焦页是否应该自动抓课表（节流判断集中在这里）：
+     * - 成功后 6 小时内不重抓（课表很稳定）
+     * - **失败后 10 分钟内不重试**（旧逻辑失败也记 6 小时，登录成功后一旦
+     *   首次抓取失败，用户会被锁在空课表里半天——2026-12-08 实测踩坑）
      */
-    suspend fun markScrapeAttempted() = store.markScrapeAt(System.currentTimeMillis())
+    suspend fun shouldAutoScrape(): Boolean {
+        val now = System.currentTimeMillis()
+        val failedAt = store.lastScrapeFailedAt()
+        if (failedAt != 0L && now - failedAt < 10 * 60 * 1000L) return false
+        val last = store.lastScrapeAt()
+        return last == 0L || now - last > 6 * 60 * 60 * 1000L
+    }
+
+    /** 抓课表成功：成功节流生效，失败标记清零 */
+    suspend fun markScrapeSucceeded() = store.markScrapeSucceeded(System.currentTimeMillis())
+
+    /** 抓课表失败：只记失败短节流，不影响成功时间戳 */
+    suspend fun markScrapeFailed() = store.markScrapeFailed()
 
     /** 清除抓取标记，让下次进聚焦页重新自动抓（换账号后调用） */
     suspend fun resetScrapeGuard() = store.markScrapeAt(0L)
@@ -399,6 +434,7 @@ class Repository(
                 val start = LocalDate.parse(e.date)
                 val end = if (e.endDate.isBlank()) start else LocalDate.parse(e.endDate)
                 CustomEventEntity(
+                    syncId = newSyncId(),
                     title = e.title,
                     date = start.toString(),
                     endDate = end.toString(),
@@ -407,6 +443,8 @@ class Repository(
                     note = e.note,
                     type = if (e.type == "DEADLINE") "DEADLINE" else "SCHEDULE",
                     remark = e.remark,
+                    updatedAt = System.currentTimeMillis(),
+                    dirty = true,
                 )
             }
 
@@ -535,6 +573,26 @@ class Repository(
         qz.grades().getOrDefault(emptyList())
     }
 
+    /**
+     * 课程名 → 课程附加信息（学分/性质/编号）。演示模式用演示成绩（性质/编号演示数据没有，留空）；
+     * 真实模式读隐藏 WebView 从成绩查询页抓来并落盘的映射（见 [cacheCourseMeta]），没抓过就是空 map。
+     */
+    suspend fun courseMeta(): Map<String, CourseMeta> = withContext(Dispatchers.IO) {
+        if (store.demoMode.first()) {
+            MockData.grades.associate {
+                QzGradeParser.normalizeName(it.course) to CourseMeta(credit = it.credit)
+            }
+        } else {
+            store.courseMeta()
+        }
+    }
+
+    /** 保存 WebView 抓取并解析后的课程附加信息；整表合并，同名课以新值为准 */
+    suspend fun cacheCourseMeta(map: Map<String, CourseMeta>) {
+        if (map.isEmpty()) return
+        store.saveCourseMeta(map)
+    }
+
     // ---------- 自定义日程（本地 Room，两种模式一致） ----------
 
     fun customEvents(): Flow<List<com.yh.schedule.core.CustomEvent>> =
@@ -549,6 +607,7 @@ class Repository(
     suspend fun addEvent(e: com.yh.schedule.core.CustomEvent): Long =
         eventDao.insert(
             CustomEventEntity(
+                syncId = newSyncId(),
                 title = e.title,
                 date = e.date.format(DateTimeFormatter.ISO_LOCAL_DATE),
                 endDate = e.endDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
@@ -557,15 +616,17 @@ class Repository(
                 note = e.note,
                 type = e.type.name,
                 remark = e.remark,
+                updatedAt = System.currentTimeMillis(),
+                dirty = true,
             )
         )
 
     /** 更新日程（编辑，对齐原版 AddEventDestination 的编辑模式） */
     suspend fun updateEvent(e: com.yh.schedule.core.CustomEvent) {
         if (e.id <= 0) return
+        val existing = eventDao.byId(e.id) ?: return
         eventDao.update(
-            CustomEventEntity(
-                id = e.id,
+            existing.copy(
                 title = e.title,
                 date = e.date.format(DateTimeFormatter.ISO_LOCAL_DATE),
                 endDate = e.endDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
@@ -574,11 +635,194 @@ class Repository(
                 note = e.note,
                 type = e.type.name,
                 remark = e.remark,
+                updatedAt = System.currentTimeMillis(),
+                dirty = true,
             )
         )
     }
 
-    suspend fun removeEvent(id: Long) = eventDao.deleteById(id)
+    suspend fun removeEvent(id: Long) =
+        eventDao.softDelete(id, System.currentTimeMillis())
+
+    // ---------- 云同步：快照构建 / 应用 ----------
+
+    /**
+     * 构建整包快照：课表 + 30 天内自定义日程（含删除墓碑）+ 考试 + 偏好。
+     * 不包含账号、密码、Cookie、成绩。
+     */
+    suspend fun buildSyncPayload(): SyncPayload = withContext(Dispatchers.IO) {
+        val courses = runCatching {
+            json.decodeFromString<List<Course>>(store.timetableJson().orEmpty())
+        }.getOrDefault(emptyList()).map { it.withSectionTime() }
+
+        val events = eventDao.syncRows(System.currentTimeMillis() - TOMBSTONE_TTL_MS)
+        val exams = examDao.all()
+
+        val prefs = CloudPrefs(
+            themeMode = store.themeMode.first(),
+            showWeekend = store.showWeekendDefault.first(),
+            showOverdue = store.showOverdueDefault.first(),
+            webViewDark = store.webViewDark.first(),
+            queryOrder = store.queryOrder.first(),
+            courseAlpha = store.courseAlpha.first().toDouble(),
+            courseTextScale = store.courseTextScale.first().toDouble(),
+            courseLineScale = store.courseLineScale.first().toDouble(),
+            infiniteWheel = store.infiniteWheel.first(),
+            autoRefreshLogin = store.autoRefreshLogin.first(),
+            colorfulCourses = store.colorfulCourses.first(),
+            termStartMonday = store.termStartMonday(),
+            reminderEnabled = store.reminderEnabled.first(),
+            reminderHour = store.reminderHour.first(),
+            reminderMinute = store.reminderMinute.first(),
+        )
+
+        SyncPayload(
+            termStartMonday = prefs.termStartMonday,
+            courses = courses.map {
+                CoursePayload(
+                    name = it.name,
+                    room = it.room,
+                    teacher = it.teacher,
+                    dayOfWeek = it.dayOfWeek,
+                    startSection = it.startSection,
+                    sectionCount = it.sectionCount,
+                    startWeek = it.startWeek,
+                    endWeek = it.endWeek,
+                    weekParity = it.weekParity,
+                    startTime = it.startTime,
+                    endTime = it.endTime,
+                    weeks = it.weeks,
+                )
+            },
+            events = events.map {
+                EventPayload(
+                    syncId = it.syncId,
+                    title = it.title,
+                    date = it.date,
+                    endDate = it.endDate,
+                    startTime = it.startTime,
+                    endTime = it.endTime,
+                    note = it.note,
+                    type = it.type,
+                    remark = it.remark,
+                    updatedAt = it.updatedAt,
+                    deleted = it.deleted,
+                )
+            },
+            exams = exams.map {
+                ExamPayload(
+                    course = it.course,
+                    date = it.examDate,
+                    timeRange = it.timeRange,
+                    room = it.room,
+                )
+            },
+            prefs = prefs,
+        )
+    }
+
+    /**
+     * 应用云端快照（覆盖本地课表/日程/考试/偏好）。
+     * 调用方负责先导出本地备份，并在成功后更新 lastSyncedVersion。
+     */
+    suspend fun applySyncPayload(payload: SyncPayload) = withContext(Dispatchers.IO) {
+        val courses = payload.courses.map {
+            Course(
+                name = it.name,
+                room = it.room,
+                teacher = it.teacher,
+                dayOfWeek = it.dayOfWeek.coerceIn(1, 7),
+                startSection = it.startSection.coerceIn(1, 12),
+                sectionCount = it.sectionCount.coerceIn(1, 12),
+                startWeek = it.startWeek,
+                endWeek = it.endWeek,
+                weekParity = it.weekParity.coerceIn(0, 2),
+                startTime = it.startTime,
+                endTime = it.endTime,
+                weeks = it.weeks,
+            )
+        }
+        store.saveTimetableJson(json.encodeToString(courses))
+
+        val prefs = payload.prefs
+        val term = payload.termStartMonday ?: prefs.termStartMonday
+        if (!term.isNullOrBlank()) {
+            runCatching { LocalDate.parse(term) }.getOrNull()?.let { d ->
+                store.saveTermStartMonday(d.toString())
+                SchoolCalendar.termStartMonday = d
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            eventDao.clearAll()
+            eventDao.insertAll(
+                payload.events.map {
+                    CustomEventEntity(
+                        syncId = it.syncId,
+                        title = it.title,
+                        date = it.date,
+                        endDate = it.endDate,
+                        startTime = it.startTime,
+                        endTime = it.endTime,
+                        note = it.note,
+                        type = it.type,
+                        remark = it.remark,
+                        updatedAt = if (it.updatedAt > 0) it.updatedAt else now,
+                        deleted = it.deleted,
+                        dirty = false,
+                    )
+                }
+            )
+            examDao.clear()
+            examDao.insertAll(
+                payload.exams.map {
+                    ExamRecordEntity(
+                        course = it.course,
+                        examDate = it.date,
+                        timeRange = it.timeRange,
+                        room = it.room,
+                    )
+                }
+            )
+        }
+
+        store.setThemeMode(
+            prefs.themeMode.takeIf { it == "system" || it == "light" || it == "dark" } ?: "system"
+        )
+        store.setShowWeekendDefault(prefs.showWeekend)
+        store.setShowOverdueDefault(prefs.showOverdue)
+        store.setWebViewDark(prefs.webViewDark)
+        store.setQueryOrder(prefs.queryOrder)
+        store.setCourseAlpha(prefs.courseAlpha.toFloat().coerceIn(0f, 1f))
+        store.setCourseTextScale(prefs.courseTextScale.toFloat().coerceIn(0.5f, 2f))
+        store.setCourseLineScale(prefs.courseLineScale.toFloat().coerceIn(0.5f, 2f))
+        store.setInfiniteWheel(prefs.infiniteWheel)
+        store.setAutoRefreshLogin(prefs.autoRefreshLogin)
+        store.setColorfulCourses(prefs.colorfulCourses)
+        store.setReminderEnabled(prefs.reminderEnabled)
+        store.setReminderTime(prefs.reminderHour, prefs.reminderMinute)
+    }
+
+    /** 冲突前自保：把本地数据导出到 files/cloud-backups，最多留 3 份 */
+    suspend fun writeCloudBackup(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = java.io.File(app.filesDir, "cloud-backups").apply { mkdirs() }
+            val file = java.io.File(dir, "backup-${System.currentTimeMillis()}.json")
+            file.writeText(exportBackupJson())
+            dir.listFiles()
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(3)
+                ?.forEach { it.delete() }
+            file.absolutePath
+        }.getOrNull()
+    }
+
+    private fun newSyncId(): String {
+        val bytes = ByteArray(16)
+        SYNC_RANDOM.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
 
     private fun CustomEventEntity.toModel() = com.yh.schedule.core.CustomEvent(
         id = id,
@@ -593,4 +837,10 @@ class Repository(
             .getOrDefault(com.yh.schedule.core.EventType.SCHEDULE),
         remark = remark,
     )
+
+    private companion object {
+        /** 删除墓碑保留 30 天：足够两台设备完成一轮同步 */
+        const val TOMBSTONE_TTL_MS = 30L * 24 * 60 * 60 * 1000
+        val SYNC_RANDOM = java.security.SecureRandom()
+    }
 }

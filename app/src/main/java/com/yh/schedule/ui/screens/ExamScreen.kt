@@ -396,7 +396,7 @@ private fun ExamScraper(
 }
 
 /** 首屏只有筛选表单时，自动点一次「查询 / 搜索」 */
-private const val EXAM_AUTO_QUERY_JS = """
+internal const val EXAM_AUTO_QUERY_JS = """
 (function(){
   function norm(s){ return (s||'').replace(/\s+/g,''); }
   function tryDoc(d){
@@ -474,7 +474,7 @@ private const val EXAM_JS = """
 """
 
 /** evaluateJavascript 回调是 JSON 字符串字面量，需要还原成原始文本 */
-private fun decodeJsString(raw: String?): String {
+internal fun decodeJsString(raw: String?): String {
     if (raw.isNullOrBlank() || raw == "null") return ""
     return runCatching { org.json.JSONTokener(raw).nextValue() as String }.getOrDefault("")
 }

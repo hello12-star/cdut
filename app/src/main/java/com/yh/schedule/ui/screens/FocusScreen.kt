@@ -203,12 +203,10 @@ fun FocusScreen(
         // 离线查看（未登录 / 会话已失效）时不要自动抓：没有会话只会白等约 2 分钟，
         // 还把「登录已过期」的横幅顶在首页。用户仍可下拉刷新手动重试。
         if (!repo.loggedIn.first()) return@LaunchedEffect
-        val last = repo.lastScrapeAt()
-        val stale = last == 0L || System.currentTimeMillis() - last > 6 * 60 * 60 * 1000L
-        if (stale) {
+        if (repo.shouldAutoScrape()) {
             // 不在这里记账：只有抓取真正结束（成功或失败）才算一次尝试。
             // 中途切 Tab 会让隐藏 WebView 被销毁，若那时已记账，用户回来就会
-            // 被 6 小时节流挡住，课表一直空白。
+            // 被节流挡住，课表一直空白。
             checking = true
             eduTick++
         }
@@ -219,23 +217,25 @@ fun FocusScreen(
         TimetableScraper(
             tick = eduTick,
             onJson = { json ->
-                scope.launch { repo.markScrapeAttempted() }
                 val (parsed, weekOfTerm) = QzJsTimetableParser.parseWithWeek(json)
                 checking = false
                 if (parsed.isEmpty()) {
+                    scope.launch { repo.markScrapeFailed() }
                     authError = "抓到页面但解析出 0 门课（可能登录已过期或本学期无课）"
                 } else {
                     authError = null
                     // 抓取成功说明当前会话可用，之前后台刷新失败的提示已经过期
                     repo.setAutoRefreshFailed(false)
                     scope.launch {
+                        repo.markScrapeSucceeded()
                         repo.cacheTimetable(parsed, weekOfTerm)
                         refreshTick++
+                        repo.cloud.silentPushAfterScrape()
                     }
                 }
             },
             onFail = { msg ->
-                scope.launch { repo.markScrapeAttempted() }
+                scope.launch { repo.markScrapeFailed() }
                 checking = false
                 authError = msg
             },
